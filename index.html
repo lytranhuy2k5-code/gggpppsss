@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Giám sát hành trình GPS</title>
+  <meta name="description" content="Theo dõi vị trí, hành trình và cảnh báo từ thiết bị ESP32 + GPS NEO-6M">
+  <meta name="theme-color" content="#2a78d6">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232a78d6'/%3E%3Cpath d='M16 6l7.5 19-7.5-4-7.5 4z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 3.5 18.5 20 12 16.6 5.5 20Z"/></svg>
+      </span>
+      <div class="brand-text">
+        <h1>Giám sát hành trình</h1>
+        <p>ESP32 · GPS NEO-6M</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <label class="device-pick">
+        <span class="sr-only">Chọn thiết bị</span>
+        <select id="deviceSelect"><option value="">Đang tải…</option></select>
+      </label>
+      <span id="devStatus" class="pill" data-state="none" role="status">
+        <i aria-hidden="true"></i><span>Đang kết nối…</span>
+      </span>
+    </div>
+  </header>
+
+  <div id="connBanner" class="conn-banner" role="alert" hidden>
+    Mất kết nối tới server – đang thử kết nối lại…
+  </div>
+
+  <main class="layout">
+    <aside class="panel">
+      <nav class="tabs" role="tablist" aria-label="Chức năng">
+        <button class="tab-btn" role="tab" data-tab="live" id="tb-live" aria-controls="tab-live">Trực tiếp</button>
+        <button class="tab-btn" role="tab" data-tab="history" id="tb-history" aria-controls="tab-history">Hành trình</button>
+        <button class="tab-btn" role="tab" data-tab="alerts" id="tb-alerts" aria-controls="tab-alerts">
+          Cảnh báo <span id="alertBadge" class="badge" hidden>0</span>
+        </button>
+        <button class="tab-btn" role="tab" data-tab="settings" id="tb-settings" aria-controls="tab-settings">Cài đặt</button>
+      </nav>
+
+      <!-- ===================== TRỰC TIẾP ===================== -->
+      <section class="tab" id="tab-live" role="tabpanel" aria-labelledby="tb-live">
+        <div id="emptyState" class="empty" hidden>
+          <div class="empty-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30"/><path d="M32 14 44 46 32 39.5 20 46Z"/></svg>
+          </div>
+          <h2>Chưa có thiết bị nào gửi dữ liệu</h2>
+          <div id="emptyHow"></div>
+        </div>
+
+        <div id="liveContent">
+          <div id="fixBanner" class="banner muted" role="status"></div>
+
+          <div class="hero">
+            <div class="hero-speed">
+              <span class="lbl">Tốc độ</span>
+              <div class="hero-value"><span id="vSpeed">--</span><small>km/h</small></div>
+            </div>
+            <dl class="hero-meta">
+              <div><dt>Hướng</dt><dd id="vCourse">--</dd></div>
+              <div><dt>Độ cao</dt><dd id="vAlt">--</dd></div>
+            </dl>
+          </div>
+
+          <div class="stats">
+            <div class="stat"><span class="lbl">Vệ tinh</span><b id="vSat">--</b><small>đang dùng</small></div>
+            <div class="stat"><span class="lbl">HDOP</span><b id="vHdop">--</b><small id="vHdopLbl">&nbsp;</small></div>
+            <div class="stat"><span class="lbl">Sóng WiFi</span><b id="vRssi">--</b><small id="vRssiLbl">&nbsp;</small></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Vị trí</h3>
+              <span id="vUpdated" class="muted small"></span>
+            </div>
+            <p class="coords" id="vCoords">--</p>
+            <div class="btn-row" id="posActions" hidden>
+              <a id="gmapsLink" class="btn" target="_blank" rel="noopener">Mở Google Maps</a>
+              <button id="copyBtn" class="btn" type="button">Sao chép toạ độ</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Cảm biến</h3>
+            <dl class="kv">
+              <dt>Nhiệt độ vật thể <small>MLX90614</small></dt><dd id="vTobj">--</dd>
+              <dt>Nhiệt độ môi trường <small>MLX90614</small></dt><dd id="vTamb">--</dd>
+              <dt>Nhiệt độ chip <small>MPU6050</small></dt><dd id="vTchip">--</dd>
+              <dt>Nghiêng <small>Roll / Pitch</small></dt><dd id="vTilt">--</dd>
+            </dl>
+          </div>
+
+          <div class="card">
+            <h3>Hôm nay</h3>
+            <div class="stats">
+              <div class="stat"><span class="lbl">Quãng đường</span><b id="tDist">--</b></div>
+              <div class="stat"><span class="lbl">Thời gian chạy</span><b id="tMove">--</b></div>
+              <div class="stat"><span class="lbl">Tối đa</span><b id="tMax">--</b></div>
+            </div>
+          </div>
+
+          <div class="toggles">
+            <label class="check"><input type="checkbox" id="followChk"> Bản đồ bám theo thiết bị</label>
+            <label class="check"><input type="checkbox" id="pathChk"> Hiện đường đi hôm nay</label>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== HÀNH TRÌNH ===================== -->
+      <section class="tab" id="tab-history" role="tabpanel" aria-labelledby="tb-history" hidden>
+        <div class="day-nav">
+          <button class="icon-btn" id="dayPrev" type="button" aria-label="Ngày trước">
+            <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+          </button>
+          <div class="day-pick">
+            <span id="dayLabel" class="day-label">Hôm nay</span>
+            <input type="date" id="dayPick" aria-label="Chọn ngày">
+          </div>
+          <button class="icon-btn" id="dayNext" type="button" aria-label="Ngày sau">
+            <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+          </button>
+          <button class="btn btn-ghost" id="dayToday" type="button">Hôm nay</button>
+        </div>
+
+        <div id="dayView">
+          <div id="daySummary" class="stats"></div>
+          <div id="tripList" class="trip-list"></div>
+        </div>
+
+        <div id="tripDetail" class="trip-detail" hidden>
+          <button class="link-btn" id="tripBack" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg> Tất cả hành trình
+          </button>
+          <div class="trip-head">
+            <h2 id="tripTitle">Hành trình</h2>
+            <p id="tripSub" class="muted"></p>
+          </div>
+          <div id="tripStats" class="stats stats-6"></div>
+
+          <div class="speed-legend" aria-label="Chú thích màu đường đi theo tốc độ">
+            <span class="lg-title">Màu đường đi theo tốc độ (km/h)</span>
+            <span class="lg-items">
+              <span><i style="--c:#86b6ef"></i>&lt; 10</span>
+              <span><i style="--c:#3987e5"></i>10–30</span>
+              <span><i style="--c:#1c5cab"></i>30–50</span>
+              <span><i style="--c:#0d366b"></i>≥ 50</span>
+            </span>
+          </div>
+
+          <div class="card chart-card">
+            <div class="card-head">
+              <h3 id="chartTitle">Tốc độ (km/h)</h3>
+              <div class="seg" id="metricSeg" role="group" aria-label="Chọn dữ liệu biểu đồ">
+                <button type="button" data-m="spd" class="on">Tốc độ</button>
+                <button type="button" data-m="alt">Độ cao</button>
+                <button type="button" data-m="tobj">Nhiệt độ</button>
+              </div>
+            </div>
+            <div id="chart" class="chart"></div>
+          </div>
+
+          <div class="player">
+            <button id="playBtn" class="play-btn" type="button" aria-label="Phát lại"></button>
+            <input type="range" id="playSlider" min="0" max="1000" value="0" aria-label="Vị trí phát lại">
+            <select id="playSpeed" aria-label="Tốc độ phát lại">
+              <option value="10">x10</option>
+              <option value="30">x30</option>
+              <option value="60" selected>x60</option>
+              <option value="120">x120</option>
+            </select>
+          </div>
+          <p class="play-time" id="playTime">--</p>
+
+          <div class="btn-row">
+            <button class="btn" id="expCsv" type="button">Tải CSV (Excel)</button>
+            <button class="btn" id="expGpx" type="button">Tải GPX (Google Earth)</button>
+          </div>
+
+          <details class="table-wrap">
+            <summary>Bảng dữ liệu <span id="tripTableNote" class="muted small"></span></summary>
+            <div class="table-scroll">
+              <table id="tripTable">
+                <thead><tr><th>Giờ</th><th>Tốc độ<br><small>km/h</small></th><th>Độ cao<br><small>m</small></th><th>Nhiệt độ<br><small>°C</small></th><th>Toạ độ</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===================== CẢNH BÁO ===================== -->
+      <section class="tab" id="tab-alerts" role="tabpanel" aria-labelledby="tb-alerts" hidden>
+        <div class="sec-head">
+          <h2 class="sec-title">Va chạm &amp; lắc mạnh</h2>
+          <span id="alertCount" class="muted small"></span>
+        </div>
+        <ul id="alertList" class="alert-list"></ul>
+      </section>
+
+      <!-- ===================== CÀI ĐẶT ===================== -->
+      <section class="tab" id="tab-settings" role="tabpanel" aria-labelledby="tb-settings" hidden>
+        <p id="settingsEmpty" class="empty-sm">Chưa có thiết bị nào để cài đặt.</p>
+        <form id="settingsForm" class="form" hidden>
+          <h2 class="sec-title">Thiết bị</h2>
+          <label class="field">
+            <span>Tên hiển thị</span>
+            <input id="setName" maxlength="40" autocomplete="off">
+          </label>
+          <div class="field">
+            <span id="intervalLbl">Chu kỳ gửi vị trí (sampling time)</span>
+            <div class="chips" id="intervalChips" role="group" aria-labelledby="intervalLbl">
+              <button type="button" data-v="1">1 giây</button>
+              <button type="button" data-v="2">2 giây</button>
+              <button type="button" data-v="5">5 giây</button>
+              <button type="button" data-v="10">10 giây</button>
+              <button type="button" data-v="30">30 giây</button>
+              <button type="button" data-v="60">1 phút</button>
+            </div>
+            <div class="input-unit">
+              <input id="setInterval" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-labelledby="intervalLbl">
+              <span>giây</span>
+            </div>
+            <p class="hint">Chu kỳ ngắn thì đường đi mịn hơn nhưng tốn dữ liệu hơn. Thiết bị tự áp dụng ở lần gửi kế tiếp, không cần nạp lại code.</p>
+            <p id="intervalState" class="state"></p>
+          </div>
+          <button class="btn btn-primary" type="submit">Lưu cài đặt</button>
+        </form>
+
+        <div class="card" id="infoCard" hidden>
+          <h3>Thông tin thiết bị</h3>
+          <dl class="kv">
+            <dt>Mã thiết bị</dt><dd id="infoId">--</dd>
+            <dt>Firmware</dt><dd id="infoFw">--</dd>
+            <dt>Sóng WiFi</dt><dd id="infoRssi">--</dd>
+            <dt>Dữ liệu cuối</dt><dd id="infoSeen">--</dd>
+          </dl>
+        </div>
+
+        <div class="card">
+          <h3 id="connTitle">Kết nối ESP32</h3>
+          <p class="hint" id="connHint"></p>
+          <div id="lanUrls" class="urls"></div>
+        </div>
+
+        <label class="check"><input type="checkbox" id="soundChk"> Phát âm thanh khi có cảnh báo</label>
+      </section>
+    </aside>
+
+    <div id="map" role="region" aria-label="Bản đồ"></div>
+  </main>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
