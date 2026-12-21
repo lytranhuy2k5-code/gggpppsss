@@ -14,5 +14,6 @@ window.TRACKER_CONFIG = {
 
   // Bản đồ VietMap: đăng ký miễn phí tại https://maps.vietmap.vn/console-v2/register,
   // tạo "Tilemap key" rồi dán vào giữa 2 dấu nháy. Để trống '' thì web dùng bản đồ OpenStreetMap.
-  vietmapKey: '8851deb3c41206a49084cd878f4b43fc5f95afec3b0b5842',
+  // Đưa lên GitHub Pages thì ai mở trang cũng xem được key: giới hạn tên miền của key là <tên-tài-khoản>.github.io
+  vietmapKey: '',
 };

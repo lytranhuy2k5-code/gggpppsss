@@ -21,7 +21,7 @@
       </span>
       <div class="brand-text">
         <h1>Giám sát hành trình</h1>
-        <p>ESP32 · GPS NEO-6M</p>
+        <p>ESP32 · GPS NEO-M8L</p>
       </div>
     </div>
     <div class="top-right">
@@ -77,7 +77,7 @@
           <div class="stats">
             <div class="stat"><span class="lbl">Vệ tinh</span><b id="vSat">--</b><small>đang dùng</small></div>
             <div class="stat"><span class="lbl">HDOP</span><b id="vHdop">--</b><small id="vHdopLbl">&nbsp;</small></div>
-            <div class="stat"><span class="lbl">Sóng WiFi</span><b id="vRssi">--</b><small id="vRssiLbl">&nbsp;</small></div>
+            <div class="stat"><span class="lbl" id="vRssiName">Sóng WiFi</span><b id="vRssi">--</b><small id="vRssiLbl">&nbsp;</small></div>
           </div>
 
           <div class="card">
@@ -90,6 +90,20 @@
               <a id="gmapsLink" class="btn" target="_blank" rel="noopener">Mở Google Maps</a>
               <button id="copyBtn" class="btn" type="button">Sao chép toạ độ</button>
             </div>
+          </div>
+
+          <div class="card" id="gnssCard" hidden>
+            <div class="card-head">
+              <h3>Định vị GNSS</h3>
+              <span id="gModel" class="muted small"></span>
+            </div>
+            <div class="sv-grid" id="gSv"></div>
+            <dl class="kv">
+              <dt>Chất lượng fix</dt><dd id="gFix">--</dd>
+              <dt>Tín hiệu mạnh nhất</dt><dd id="gCno">--</dd>
+              <dt>Anten</dt><dd id="gAnt">--</dd>
+              <dt>Dẫn đường quán tính <small>dead reckoning</small></dt><dd id="gDr">--</dd>
+            </dl>
           </div>
 
           <div class="card">
@@ -243,7 +257,7 @@
           <dl class="kv">
             <dt>Mã thiết bị</dt><dd id="infoId">--</dd>
             <dt>Firmware</dt><dd id="infoFw">--</dd>
-            <dt>Sóng WiFi</dt><dd id="infoRssi">--</dd>
+            <dt>Kết nối</dt><dd id="infoRssi">--</dd>
             <dt>Dữ liệu cuối</dt><dd id="infoSeen">--</dd>
           </dl>
         </div>

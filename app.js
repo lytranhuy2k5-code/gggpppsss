@@ -54,9 +54,16 @@ function hdopLabel(h) {
   if (!isNum(h) || h >= 50) return '';
   return h <= 1 ? 'Rất tốt' : h <= 2 ? 'Tốt' : h <= 5 ? 'Trung bình' : 'Kém';
 }
-function rssiLabel(r) {
+// Sóng 4G (dBm đổi từ AT+CSQ) và sóng WiFi có ngưỡng đánh giá khác nhau
+function rssiLabel(r, net) {
   if (!isNum(r)) return '';
-  return r >= -60 ? 'Mạnh' : r >= -70 ? 'Khá' : r >= -80 ? 'Yếu' : 'Rất yếu';
+  const t = net === '4g' ? [-70, -85, -100] : [-60, -70, -80];
+  return r >= t[0] ? 'Mạnh' : r >= t[1] ? 'Khá' : r >= t[2] ? 'Yếu' : 'Rất yếu';
+}
+// "4G Viettel" / "WiFi"; thiết bị đời cũ không gửi "net" thì coi là WiFi
+function netText(dev) {
+  if (dev.net === '4g') return dev.op ? `4G ${dev.op}` : '4G';
+  return dev.net === 'wifi' || isNum(dev.rssi) ? 'WiFi' : '';
 }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -92,6 +99,7 @@ function normPoint(p) {
     alt: fix ? numOrNull(p.alt) : null,
     spd: fix ? numOrNull(p.spd) : null,
     crs: fix ? numOrNull(p.crs) : null,
+    fq: fix ? numOrNull(p.fq) : null,      // chất lượng fix: 1 GNSS, 2 SBAS, 6 dead reckoning
     sat: numOrNull(p.sat),
     hdop: numOrNull(p.hdop),
     tobj: numOrNull(p.tobj),
@@ -228,15 +236,18 @@ function fbWatch(streamUrl, h) {
     es = new EventSource(streamUrl);
     es.addEventListener('put', onMessage(false));
     es.addEventListener('patch', onMessage(true));
-    es.addEventListener('cancel', () => { if (h.onDenied) h.onDenied(); });
+    es.addEventListener('cancel', () => { if (h.onDenied) h.onDenied('Permission denied'); });
     es.onopen = () => { retry = 0; if (h.onConn) h.onConn(true); };
     es.onerror = async () => {
       if (h.onConn) h.onConn(false);
       if (closed || es.readyState !== EventSource.CLOSED) return; // trình duyệt tự kết nối lại
-      // Bị đóng hẳn – thường do Rules không cho đọc. Hỏi lại để biết lý do, rồi thử lại sau.
+      // Bị đóng hẳn – do Rules hoặc App Check. Hỏi lại để biết lý do, rồi thử lại sau.
       try {
         const r = await fetch(streamUrl);
-        if ((r.status === 401 || r.status === 403) && h.onDenied) h.onDenied();
+        if ((r.status === 401 || r.status === 403) && h.onDenied) {
+          const body = await r.json().catch(() => null);
+          h.onDenied((body && body.error) || 'Permission denied');
+        }
       } catch { /* mất mạng */ }
       if (!closed) setTimeout(open, Math.min(30000, 3000 * ++retry));
     };
@@ -245,6 +256,12 @@ function fbWatch(streamUrl, h) {
   return () => { closed = true; if (es) es.close(); };
 }
 
+/** Lỗi 401 của Firebase: "Missing appcheck token" (App Check) hoặc "Permission denied" (Rules). */
+const isAppCheckError = (msg) => /app\s*check/i.test(String(msg || ''));
+const denyText = (msg) => (isAppCheckError(msg)
+  ? 'Firebase đang bắt buộc App Check – tắt bắt buộc App Check cho Realtime Database (xem README)'
+  : 'Firebase từ chối truy cập – kiểm tra Rules');
+
 /** Firebase Realtime Database (ESP32 gửi thẳng lên Firebase). */
 function createFirebaseSource(cfg) {
   const base = `${String(cfg.firebaseUrl).replace(/\/+$/, '')}/${cfg.firebaseRoot}`;
@@ -252,7 +269,7 @@ function createFirebaseSource(cfg) {
   const getJson = async (path, query) => {
     const r = await fetch(url(path, query));
     const body = await r.json().catch(() => null);
-    if (r.status === 401) throw new Error('Firebase từ chối truy cập – kiểm tra Rules');
+    if (r.status === 401) throw new Error(denyText(body && body.error));
     if (!r.ok) throw new Error((body && body.error) || `Lỗi ${r.status}`);
     return body;
   };
@@ -266,7 +283,10 @@ function createFirebaseSource(cfg) {
       devInterval: isNum(st.interval) ? st.interval : null,
       lastSeen: isNum(st.lastSeen) ? st.lastSeen : 0,
       rssi: isNum(st.rssi) ? st.rssi : null,
+      net: st.net === '4g' || st.net === 'wifi' ? st.net : null,
+      op: typeof st.op === 'string' ? st.op.slice(0, 24) : null,
       fw: typeof st.fw === 'string' ? st.fw : null,
+      gnss: st.gnss && typeof st.gnss === 'object' ? st.gnss : null,
       last: normPoint(node.last),
       lastFix: normPoint(node.lastFix),
     };
@@ -292,7 +312,7 @@ function createFirebaseSource(cfg) {
           const keys = new Set(changed.map((p) => p[0]).filter(Boolean));
           cb.onAdd(toPoints([...keys].map((k) => data && data[k])));
         },
-        onDenied: () => cb.onError(new Error('Firebase từ chối đọc dữ liệu (Rules)')),
+        onDenied: (msg) => cb.onError(new Error(denyText(msg))),
       });
     },
     async loadDay(id, dayStart) {
@@ -307,7 +327,10 @@ function createFirebaseSource(cfg) {
       const r = await fetch(url(`${dev(id)}/config`, 'print=silent&x-http-method-override=PATCH'), {
         method: 'POST', body: JSON.stringify(c),
       });
-      if (r.status === 401) throw new Error('Firebase không cho ghi cài đặt – kiểm tra Rules');
+      if (r.status === 401) {
+        const body = await r.json().catch(() => null);
+        throw new Error(isAppCheckError(body && body.error) ? denyText(body.error) : 'Firebase không cho ghi cài đặt – kiểm tra Rules');
+      }
       if (!r.ok) throw new Error(`Lỗi ${r.status}`);
       return null; // luồng realtime sẽ tự cập nhật thiết bị
     },
@@ -697,7 +720,7 @@ function renderDeviceSelect() {
 /* Nguồn dữ liệu báo về */
 const UI = {
   onConn(ok) { setConn(ok); },
-  onDenied() { S.denied = true; setConn(false); renderDeviceSelect(); renderLive(); },
+  onDenied(msg) { S.denied = msg || 'Permission denied'; setConn(false); renderDeviceSelect(); renderLive(); },
   onDevices(list) { mergeDevices(list, true); },
   onDevice(dev) { mergeDevices([dev], false); },
 };
@@ -910,7 +933,12 @@ function setFollow(on) {
 
 function renderEmpty() {
   const how = $('#emptyHow');
-  if (S.denied) {
+  if (S.denied && isAppCheckError(S.denied)) {
+    how.innerHTML = `<p><b>Firebase đang bắt buộc App Check (Missing appcheck token).</b></p>
+      <p>Khi bật, Firebase từ chối mọi truy cập không có token App Check – ESP32 không tạo được token này.
+      Vào Firebase Console → <b>App Check</b> → tab <b>APIs</b> → <b>Realtime Database</b> → <b>Unenforce</b> (tắt bắt buộc),
+      đợi vài phút rồi tải lại trang. Dữ liệu vẫn được bảo vệ bằng Rules và Database secret.</p>`;
+  } else if (S.denied) {
     how.innerHTML = `<p><b>Firebase từ chối đọc dữ liệu (Permission denied).</b></p>
       <p>Vào Firebase Console → Realtime Database → <b>Rules</b>, cho phép đọc nhánh <code>${esc(CFG.firebaseRoot)}</code> (đoạn Rules mẫu trong README), bấm <b>Publish</b> rồi tải lại trang.</p>`;
   } else if (Source.kind === 'firebase') {
@@ -948,8 +976,9 @@ function renderLive() {
   $('#vSat').textContent = isNum(last.sat) ? last.sat : '--';
   $('#vHdop').textContent = isNum(last.hdop) && last.hdop < 50 ? last.hdop.toFixed(1) : '--';
   $('#vHdopLbl').textContent = hdopLabel(last.hdop) || ' ';
+  $('#vRssiName').textContent = dev.net === '4g' ? 'Sóng 4G' : 'Sóng WiFi';
   $('#vRssi').textContent = isNum(dev.rssi) ? `${dev.rssi} dBm` : '--';
-  $('#vRssiLbl').textContent = rssiLabel(dev.rssi) || ' ';
+  $('#vRssiLbl').textContent = rssiLabel(dev.rssi, dev.net) || ' ';
 
   if (fix) {
     $('#vCoords').textContent = `${fix.lat.toFixed(6)}, ${fix.lng.toFixed(6)}`;
@@ -969,7 +998,34 @@ function renderLive() {
   $('#tDist').textContent = fmtKm(st.dist);
   $('#tMove').textContent = fmtDur(st.moving);
   $('#tMax').textContent = `${Math.round(st.max)} km/h`;
+  renderGnss(dev);
   renderStatus();
+}
+
+/* Mục "Định vị GNSS": dữ liệu NEO-M8L gửi kèm trong trạng thái thiết bị (status.gnss) */
+const SV_NAMES = ['GPS', 'GLONASS', 'Galileo', 'BeiDou'];
+const FQ_TEXT = { 0: 'Chưa có fix', 1: 'GNSS', 2: 'GNSS + hiệu chỉnh SBAS', 4: 'RTK', 5: 'RTK float', 6: 'Dead reckoning (ước tính)' };
+const ANT_TEXT = { 0: 'Đang khởi tạo', 1: 'Không xác định', 2: 'Bình thường', 3: 'Chập mạch', 4: 'Hở mạch – chưa cắm anten?' };
+const DR_TEXT = { 0: 'Đang khởi tạo', 1: 'Đang hoạt động', 2: 'Tạm dừng', 3: 'Đã tắt' };
+function renderGnss(dev) {
+  const g = dev && dev.gnss;
+  $('#gnssCard').hidden = !g;
+  if (!g) return;
+  $('#gModel').textContent = [typeof g.mod === 'string' ? g.mod : '', isNum(g.baud) ? `${g.baud} baud` : '']
+    .filter(Boolean).join(' · ');
+  const sv = Array.isArray(g.sv) ? g.sv : [], hd = Array.isArray(g.hd) ? g.hd : [];
+  const tiles = SV_NAMES.map((n, i) => [n, sv[i], hd[i]]);
+  if (Array.isArray(g.gn) && g.gn[0]) tiles.push(['Tổng', g.gn[0], g.gn[1]]);  // module gộp chung danh sách
+  $('#gSv').innerHTML = tiles.map(([n, v, h]) =>
+    `<div class="sv" title="${n}: nhìn thấy ${isNum(v) ? v : 0}, thu được sóng ${isNum(h) ? h : 0}"><span class="lbl">${n}</span>` +
+    `<b>${isNum(v) ? v : 0}</b><small>${isNum(h) ? h : 0} có sóng</small></div>`).join('');
+  const last = dev.last || {};
+  const fq = last.fix && isNum(last.fq) ? last.fq : isNum(g.fq) ? g.fq : null;
+  $('#gFix').textContent = fq === null ? '--' : `${FQ_TEXT[fq] || 'Khác'} (${fq})`;
+  $('#gCno').textContent = isNum(g.cno) && g.cno > 0
+    ? `${g.cno} dB-Hz · ${g.cno >= 30 ? 'tốt' : g.cno >= 20 ? 'yếu' : 'rất yếu'}` : '--';
+  $('#gAnt').textContent = isNum(g.ant) ? (ANT_TEXT[g.ant] || '--') : '--';
+  $('#gDr').textContent = isNum(g.dr) ? (DR_TEXT[g.dr] || '--') : 'Không có (module không hỗ trợ)';
 }
 
 /* Gọi mỗi giây: trạng thái trực tuyến, "x giây trước"… */
@@ -992,9 +1048,12 @@ function renderStatus() {
   if (!on) {
     cls = 'muted'; icon = ICON.off;
     html = `<b>Thiết bị ngoại tuyến</b>${dev.lastSeen ? ` · gửi dữ liệu lần cuối ${ago(dev.lastSeen)}` : ''}`;
+  } else if (last.fix && last.fq === 6) {
+    cls = 'warn'; icon = ICON.warn;
+    html = '<b>Đang dẫn đường bằng cảm biến</b> · tạm mất sóng GNSS, vị trí đang được ước tính (dead reckoning)';
   } else if (last.fix) {
     cls = 'ok'; icon = ICON.ok;
-    html = `<b>Đang định vị</b> · ${isNum(last.sat) ? `${last.sat} vệ tinh` : 'GPS tốt'}`;
+    html = `<b>Đang định vị</b> · ${isNum(last.sat) ? `${last.sat} vệ tinh` : 'GPS tốt'}${last.fq === 2 ? ' · có hiệu chỉnh SBAS' : ''}`;
   } else {
     cls = 'warn'; icon = ICON.warn;
     html = `<b>Chưa có fix GPS</b> · đang tìm vệ tinh (${isNum(last.sat) ? last.sat : 0} vệ tinh). Đưa anten ra nơi thoáng, nhìn thấy bầu trời.`;
@@ -1192,7 +1251,7 @@ function exportTrip(kind) {
     const cols = [
       ['thoi_gian', (p) => local(p.ts)], ['timestamp_ms', (p) => p.ts], ['fix', (p) => (p.fix ? 1 : 0)],
       ['vi_do', (p) => p.lat], ['kinh_do', (p) => p.lng], ['do_cao_m', (p) => p.alt], ['toc_do_kmh', (p) => p.spd],
-      ['huong_do', (p) => p.crs], ['ve_tinh', (p) => p.sat], ['hdop', (p) => p.hdop],
+      ['huong_do', (p) => p.crs], ['ve_tinh', (p) => p.sat], ['hdop', (p) => p.hdop], ['chat_luong_fix', (p) => p.fq],
       ['nhiet_do_vat_C', (p) => p.tobj], ['nhiet_do_moi_truong_C', (p) => p.tamb], ['nhiet_do_chip_C', (p) => p.tchip],
       ['roll_do', (p) => p.roll], ['pitch_do', (p) => p.pitch], ['canh_bao', (p) => p.ev || ''], ['canh_bao_g', (p) => p.evg],
     ];
@@ -1545,12 +1604,14 @@ function renderSettings() {
     }
     $('#infoId').textContent = dev.id;
     $('#infoFw').textContent = dev.fw || '--';
-    $('#infoRssi').textContent = isNum(dev.rssi) ? `${dev.rssi} dBm (${rssiLabel(dev.rssi)})` : '--';
+    const nt = netText(dev);
+    $('#infoRssi').textContent = !nt ? '--'
+      : isNum(dev.rssi) ? `${nt} · ${dev.rssi} dBm (${rssiLabel(dev.rssi, dev.net)})` : nt;
     $('#infoSeen').textContent = dev.lastSeen ? `${fHMS.format(dev.lastSeen)} · ${fDMY.format(dev.lastSeen)}` : '--';
   }
   if (Source.kind === 'firebase') {
     $('#connTitle').textContent = 'Firebase';
-    $('#connHint').innerHTML = 'ESP32 gửi thẳng lên Firebase Realtime Database. Trong code ESP32 để <code>USE_FIREBASE = true</code> và:';
+    $('#connHint').innerHTML = 'ESP32 gửi thẳng lên Firebase Realtime Database qua 4G (A7680C) hoặc WiFi. Trong code ESP32 để <code>USE_FIREBASE = true</code> và:';
     $('#lanUrls').innerHTML = `<code>FIREBASE_URL  = "${esc(CFG.firebaseUrl.replace(/\/+$/, ''))}"</code>` +
       `<code>FIREBASE_ROOT = "${esc(CFG.firebaseRoot)}"</code>`;
   } else {
@@ -1635,7 +1696,9 @@ function setConn(ok) {
   if (ok) { S.hadConnection = true; S.denied = false; }
   const b = $('#connBanner');
   if (S.denied) {
-    b.textContent = `Firebase từ chối đọc dữ liệu (Permission denied). Mở Firebase Console → Realtime Database → Rules, cho phép đọc nhánh "${CFG.firebaseRoot}" (xem README).`;
+    b.textContent = isAppCheckError(S.denied)
+      ? 'Firebase đang bắt buộc App Check nên từ chối mọi truy cập (Missing appcheck token). Vào Firebase Console → App Check → APIs → Realtime Database → Unenforce, đợi vài phút rồi tải lại trang.'
+      : `Firebase từ chối đọc dữ liệu (Permission denied). Mở Firebase Console → Realtime Database → Rules, cho phép đọc nhánh "${CFG.firebaseRoot}" (xem README).`;
     b.hidden = false;
   } else {
     b.textContent = Source.kind === 'firebase'

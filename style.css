@@ -294,6 +294,17 @@ button { cursor: pointer; }
 .hero-meta dt { font-size: 12px; color: var(--muted); }
 .hero-meta dd { margin: 0; font-weight: 600; font-size: 15px; white-space: nowrap; }
 
+.sv-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+.sv {
+  display: flex; flex-direction: column;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.sv b { font-size: 18px; font-weight: 600; }
+.sv small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .coords { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .coords:empty::before { content: "--"; }
 
