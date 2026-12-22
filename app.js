@@ -86,6 +86,11 @@ async function api(path, opts) {
   return body;
 }
 
+/* Loại cảnh báo: mã số ESP32 gửi (hoặc tên từ server.py) -> tên dùng trong web */
+const EV_KIND = new Map([[1, 'impact'], [2, 'shake'], [3, 'light'], ['impact', 'impact'], ['shake', 'shake'], ['light', 'light']]);
+const EV_NAME = { impact: 'Va chạm mạnh', light: 'Va chạm nhẹ', shake: 'Lắc mạnh' };
+const evName = (ev) => EV_NAME[ev] || 'Cảnh báo';
+
 /** Chuẩn hoá 1 mẫu (từ Firebase hoặc server.py) về cùng một dạng. */
 function normPoint(p) {
   if (!p || typeof p !== 'object') return null;
@@ -108,7 +113,7 @@ function normPoint(p) {
     roll: numOrNull(p.roll),
     pitch: numOrNull(p.pitch),
   };
-  const ev = p.ev === 1 || p.ev === 'impact' ? 'impact' : p.ev === 2 || p.ev === 'shake' ? 'shake' : null;
+  const ev = EV_KIND.get(p.ev);
   if (ev) { out.ev = ev; out.evg = numOrNull(p.evg); }
   return out;
 }
@@ -287,12 +292,25 @@ function createFirebaseSource(cfg) {
       op: typeof st.op === 'string' ? st.op.slice(0, 24) : null,
       fw: typeof st.fw === 'string' ? st.fw : null,
       gnss: st.gnss && typeof st.gnss === 'object' ? st.gnss : null,
+      sms: node.sms && typeof node.sms === 'object' ? node.sms : null,   // { cfg, cmd, alert }, số đã che
       last: normPoint(node.last),
       lastFix: normPoint(node.lastFix),
     };
   };
   const listDevices = (data) => Object.entries(data && typeof data === 'object' ? data : {}).map(([id, n]) => toDevice(id, n));
   const dev = (id) => `devices/${enc(id)}`;
+  /** Ghi vào nhánh riêng cho SMS. Mật khẩu nằm trong đường dẫn, Rules so với mật khẩu ESP32 đã ghi. */
+  const writePrivate = async (id, pass, path, data, method) => {
+    const r = await fetch(`${base}_private/${enc(id)}/in/${enc(pass)}/${path}.json?print=silent&x-http-method-override=${method}`, {
+      method: 'POST', body: JSON.stringify(data),
+    });
+    if (r.status === 401) {
+      const body = await r.json().catch(() => null);
+      throw new Error(isAppCheckError(body && body.error) ? denyText(body.error)
+        : 'sai mật khẩu thiết bị, hoặc Rules trên Firebase chưa cập nhật (xem README)');
+    }
+    if (!r.ok) throw new Error(`Lỗi ${r.status}`);
+  };
 
   return {
     kind: 'firebase',
@@ -334,6 +352,10 @@ function createFirebaseSource(cfg) {
       if (!r.ok) throw new Error(`Lỗi ${r.status}`);
       return null; // luồng realtime sẽ tự cập nhật thiết bị
     },
+    /** Cài đặt SMS cảnh báo: { on, lv, to? } – không gửi `to` thì giữ số đang lưu. */
+    saveSms: (id, pass, c) => writePrivate(id, pass, 'sms', c, 'PATCH'),
+    /** Yêu cầu thiết bị nhắn link vị trí tới 1 số: { id, to, at }. */
+    sendLocation: (id, pass, cmd) => writePrivate(id, pass, 'cmd', cmd, 'PUT'),
   };
 }
 
@@ -402,6 +424,7 @@ const ICON = {
   off: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M6 18 18 6"/></svg>',
   clock: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   impact: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></svg>',
+  light: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>',
   shake: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 12c1.6-3.5 3.2-3.5 4.8 0s3.2 3.5 4.7 0 3.2-3.5 4.8 0 3.2 3.5 4.7 0"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>',
 };
@@ -432,6 +455,9 @@ const S = {
   play: { on: false, t: 0, speed: 60, raf: 0, last: 0 },
   tok: { dev: 0, trips: 0 },
   settingsDirty: false,
+  smsDirty: false,
+  smsWait: null,            // cài đặt SMS vừa lưu, đang chờ thiết bị áp dụng
+  locWait: null,            // yêu cầu gửi vị trí đang chờ kết quả: { dev, id, at }
   connected: false,
   hadConnection: false,
   denied: false,
@@ -678,9 +704,8 @@ function showLayer(layer, on) {
 }
 const pinIcon = (txt) => L.divIcon({ className: 'pin-icon', html: `<div class="pin">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] });
 const alertIcon = (ev) => L.divIcon({
-  className: 'alert-icon', html: `<div class="amark ${ev}">${ev === 'impact' ? '!' : '≈'}</div>`, iconSize: [26, 26], iconAnchor: [13, 13],
+  className: 'alert-icon', html: `<div class="amark ${ev}">${ev === 'shake' ? '≈' : '!'}</div>`, iconSize: [26, 26], iconAnchor: [13, 13],
 });
-const evName = (ev) => (ev === 'impact' ? 'Va chạm mạnh' : 'Lắc mạnh');
 
 function alertPopup(e) {
   return `<div class="pop"><b>${evName(e.ev)}</b>${isNum(e.evg) ? ` · ${e.evg.toFixed(1)} g` : ''}<br>` +
@@ -768,7 +793,8 @@ function selectDevice(id) {
   if (id) store.set('device', id);
   const tok = ++S.tok.dev;
   S.today = []; S.todaySeen = new Set(); S.events = []; S.unseen = 0; S.trips = []; S.dayPoints = [];
-  S.settingsDirty = false;
+  S.settingsDirty = S.smsDirty = false;
+  S.smsWait = null;
   closeTrip(false);
   historyLayer.clearLayers();
   alertLayer.clearLayers();
@@ -1549,9 +1575,8 @@ function renderAlerts() {
     return;
   }
   ul.innerHTML = S.events.slice(0, 300).map((e, i) => {
-    const kind = e.ev === 'impact' ? 'impact' : 'shake';
-    return `<li><button class="alert-item ${kind}" type="button" data-i="${i}"${e.fix ? '' : ' aria-disabled="true"'}>
-      <span class="a-icon">${ICON[kind]}</span>
+    return `<li><button class="alert-item ${e.ev}" type="button" data-i="${i}"${e.fix ? '' : ' aria-disabled="true"'}>
+      <span class="a-icon">${ICON[e.ev]}</span>
       <span class="a-main">
         <span class="a-title">${evName(e.ev)}${isNum(e.evg) ? `<b>${e.evg.toFixed(1)} g</b>` : ''}</span>
         <span class="a-time">${fHMS.format(e.ts)} · ${fDMY.format(e.ts)}</span>
@@ -1609,6 +1634,7 @@ function renderSettings() {
       : isNum(dev.rssi) ? `${nt} · ${dev.rssi} dBm (${rssiLabel(dev.rssi, dev.net)})` : nt;
     $('#infoSeen').textContent = dev.lastSeen ? `${fHMS.format(dev.lastSeen)} · ${fDMY.format(dev.lastSeen)}` : '--';
   }
+  renderSms();
   if (Source.kind === 'firebase') {
     $('#connTitle').textContent = 'Firebase';
     $('#connHint').innerHTML = 'ESP32 gửi thẳng lên Firebase Realtime Database qua 4G (A7680C) hoặc WiFi. Trong code ESP32 để <code>USE_FIREBASE = true</code> và:';
@@ -1644,6 +1670,146 @@ async function saveSettings(ev) {
   } catch (e) {
     toast(`Không lưu được: ${esc(e.message)}`, 'error');
   }
+}
+
+/* ============================ TIN NHẮN SMS ============================ */
+const SMS_WHY = {
+  nomodem: 'Firmware đang để <code>NET_WIFI</code> nên không dùng module 4G, không nhắn SMS được.',
+  module: 'Module 4G này không hỗ trợ gửi SMS.',
+  nopass: 'Chưa đặt <code>WEB_PASSWORD</code> (từ 8 ký tự) trong code ESP32 nên web chưa đổi được số.',
+};
+const SMS_ERR = {
+  noreg: 'module 4G chưa có sóng',
+  module: 'module 4G không hỗ trợ gửi SMS',
+  limit: 'đã hết số tin cho phép trong ngày (SMS_MAX_PER_DAY trong code ESP32)',
+  timeout: 'module 4G không trả lời',
+  error: 'module 4G báo lỗi khi gửi',
+  badnum: 'số điện thoại không hợp lệ',
+  expired: 'yêu cầu đã quá 10 phút nên thiết bị bỏ qua',
+  nofix: 'thiết bị chưa có vị trí GPS nào',
+};
+const smsErr = (c) => (/^cms:/.test(c) ? `nhà mạng từ chối (${esc(c.slice(4))}). Kiểm tra SIM còn tiền và nhắn tin được không`
+  : SMS_ERR[c] || 'không rõ lý do');
+const dots = (m) => esc(String(m || '').replace(/\*/g, '•'));
+const smsTime = (t) => `${fHMS.format(t)} · ${fDMY.format(t)}`;
+
+/** "0912 345 678", "+84912345678" -> "+84912345678". Không phải số di động Việt Nam -> null. */
+function normPhone(s) {
+  const d = String(s).replace(/[\s.()-]/g, '').replace(/^\+?84/, '0');
+  return /^0[35789]\d{8}$/.test(d) ? `+84${d.slice(1)}` : null;
+}
+function setState(el, kind, icon, html) {
+  el.dataset.state = kind;
+  el.innerHTML = `${icon}<span>${html}</span>`;
+}
+function renderSms() {
+  const dev = S.devices.get(S.device), box = $('#smsBox');
+  $('#smsPosBtn').hidden = !Source.saveSms;
+  box.hidden = !dev || !Source.saveSms;      // server.py (chế độ local) không điều khiển được SMS
+  if (box.hidden) return;
+  const { cfg = null, alert = null, cmd = null } = dev.sms || {};
+
+  // ---- Số nhận cảnh báo ----
+  const w = S.smsWait;
+  if (w && cfg && !!cfg.on === w.on && cfg.lv === w.lv && (!w.tail || String(cfg.to).endsWith(w.tail))) S.smsWait = null;
+  if (cfg && !S.smsDirty && !S.smsWait) {    // đang sửa hoặc chờ thiết bị áp dụng thì giữ nguyên ô người dùng chọn
+    $('#smsOn').checked = !!cfg.on;
+    $('#smsLv').value = cfg.lv === 2 ? '2' : '1';
+  }
+  $('#smsTo').placeholder = cfg && cfg.to ? `Để trống để giữ số ${String(cfg.to).replace(/\*/g, '•')}` : '0912 345 678';
+  const st = $('#smsState');
+  if (!cfg) setState(st, '', ICON.info, 'Thiết bị chưa báo trạng thái SMS. Cần nạp firmware từ bản 1.4.');
+  else if (SMS_WHY[cfg.why]) setState(st, 'bad', ICON.warn, SMS_WHY[cfg.why]);
+  else if (S.smsWait) setState(st, 'wait', ICON.clock, 'Đã lưu, đang chờ thiết bị áp dụng…');
+  else if (cfg.on && cfg.to) setState(st, 'ok', ICON.ok, `Đang bật: nhắn tới <b>${dots(cfg.to)}</b> khi có va chạm ${cfg.lv === 2 ? 'nhẹ hoặc mạnh' : 'mạnh'}.`);
+  else setState(st, '', ICON.off, 'Đang tắt, có va chạm cũng không nhắn SMS.');
+
+  const la = $('#smsLast');
+  la.hidden = !alert || !isNum(alert.t);
+  if (!la.hidden) {
+    const what = `${evName(EV_KIND.get(alert.ev))}${isNum(alert.evg) ? ` ${alert.evg.toFixed(1)} g` : ''}`;
+    if (alert.st === 'ok') setState(la, 'ok', ICON.ok, `Tin gần nhất: ${what}, nhắn tới ${dots(alert.to)} lúc ${smsTime(alert.t)}.`);
+    else setState(la, 'bad', ICON.warn, `${what} lúc ${smsTime(alert.t)}: không nhắn được, ${smsErr(String(alert.err || ''))}.`);
+  }
+
+  // ---- Gửi link vị trí ----
+  const ls = $('#locState');
+  const p = S.locWait && S.locWait.dev === dev.id ? S.locWait : null;
+  const mine = p && cmd && cmd.id === p.id;
+  const waited = p ? Date.now() - p.at : 0;
+  let busy = false;
+  if (p && (!mine || cmd.st === 'send')) {
+    busy = waited < 90000;
+    if (waited > 660000) {
+      S.locWait = null;
+      setState(ls, 'bad', ICON.warn, 'Thiết bị không nhận yêu cầu trong 10 phút nên yêu cầu đã hết hạn.');
+    } else if (mine) setState(ls, 'wait', ICON.clock, busy ? 'Thiết bị đang nhắn tin…' : 'Chưa nhận được kết quả từ thiết bị. Kiểm tra điện thoại nhận trước khi gửi lại.');
+    else setState(ls, 'wait', ICON.clock, busy ? 'Đã gửi yêu cầu, đang chờ thiết bị (thường 15–40 giây)…'
+      : 'Thiết bị chưa nhận yêu cầu, có thể đang ngoại tuyến. Có mạng lại trong 10 phút thì tin vẫn được nhắn.');
+  } else if (cmd && isNum(cmd.t)) {
+    if (cmd.st === 'ok') setState(ls, 'ok', ICON.ok, `Đã nhắn link vị trí tới <b>${dots(cmd.to)}</b> lúc ${smsTime(cmd.t)}.`);
+    else setState(ls, 'bad', ICON.warn, `Lần gửi lúc ${smsTime(cmd.t)} không được: ${smsErr(String(cmd.err || ''))}.`);
+    if (mine) {
+      S.locWait = null;
+      if (cmd.st === 'ok') toast('Thiết bị đã nhắn link vị trí', 'ok');
+      else toast(`Không nhắn được vị trí: ${smsErr(String(cmd.err || ''))}`, 'error', 10000);
+    }
+  } else setState(ls, '', ICON.info, 'Thiết bị nhắn link Google Maps của vị trí mới nhất.');
+  $('#locSend').disabled = busy;
+}
+/** Đọc ô nhập, sai thì báo và đưa con trỏ về ô đó. */
+function readField(sel, parse, msg) {
+  const el = $(sel), v = parse(el.value.trim());
+  el.setAttribute('aria-invalid', String(!v));
+  if (!v) { toast(msg, 'error'); el.focus(); }
+  return v;
+}
+const readPass = () => readField('#smsPass', (v) => (/^[\w-]{8,40}$/.test(v) ? v : null),
+  'Nhập mật khẩu thiết bị: WEB_PASSWORD trong code ESP32, 8–40 ký tự gồm chữ, số, - và _');
+
+async function saveSms(ev) {
+  ev.preventDefault();
+  const dev = S.devices.get(S.device);
+  if (!dev) return;
+  const pass = readPass();
+  if (!pass) return;
+  const on = $('#smsOn').checked, lv = Number($('#smsLv').value);
+  const saved = dev.sms && dev.sms.cfg && dev.sms.cfg.to;
+  let to = null;
+  $('#smsTo').setAttribute('aria-invalid', 'false');
+  if ($('#smsTo').value.trim() || (on && !saved)) {
+    to = readField('#smsTo', normPhone, 'Nhập số di động Việt Nam gồm 10 chữ số, ví dụ 0912 345 678');
+    if (!to) return;
+  }
+  try {
+    await Source.saveSms(dev.id, pass, to ? { on, lv, to } : { on, lv });
+    S.smsDirty = false;
+    S.smsWait = { on, lv, tail: to ? to.slice(-3) : null };
+    $('#smsTo').value = '';
+    renderSms();
+    toast('Đã lưu cảnh báo SMS. Thiết bị áp dụng trong khoảng 15–30 giây.', 'ok');
+  } catch (e) {
+    toast(`Không lưu được: ${esc(e.message)}`, 'error', 10000);
+  }
+}
+async function sendLocation(ev) {
+  ev.preventDefault();
+  const dev = S.devices.get(S.device);
+  if (!dev) return;
+  const pass = readPass();
+  if (!pass) return;
+  const to = readField('#locTo', normPhone, 'Nhập số di động Việt Nam gồm 10 chữ số, ví dụ 0912 345 678');
+  if (!to) return;
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  $('#locSend').disabled = true;
+  try {
+    await Source.sendLocation(dev.id, pass, { id, to, at: { '.sv': 'timestamp' } });
+    store.set('locTo', $('#locTo').value.trim());      // nhớ số trên trình duyệt này cho lần sau
+    S.locWait = { dev: dev.id, id, at: Date.now() };
+  } catch (e) {
+    toast(`Không gửi được yêu cầu: ${esc(e.message)}`, 'error', 10000);
+  }
+  renderSms();
 }
 
 /* ============================ Thông báo nổi ============================ */
@@ -1713,6 +1879,7 @@ function setConn(ok) {
 
 function tick() {
   renderStatus();
+  if (S.locWait) renderSms();
   if (S.device && startOfDay(Date.now()) !== S.todayStart) { selectDevice(S.device); return; }  // sang ngày mới
   if (S.tripsStale && S.tab === 'history' && !S.trip && Date.now() - S.lastTripLoad > 15000) loadTrips();
 }
@@ -1780,6 +1947,16 @@ function bindUI() {
     markChips();
   });
   $('#soundChk').addEventListener('change', (e) => { S.sound = e.target.checked; store.set('sound', S.sound); });
+
+  $('#smsForm').addEventListener('submit', saveSms);
+  $('#smsForm').addEventListener('input', () => { S.smsDirty = true; });
+  $('#locForm').addEventListener('submit', sendLocation);
+  $('#locTo').value = store.get('locTo', '');
+  $('#smsPosBtn').addEventListener('click', () => {
+    setTab('settings');
+    $('#locForm').scrollIntoView({ block: 'center' });
+    $($('#smsPass').value ? '#locTo' : '#smsPass').focus();
+  });
 
   let raf = 0;
   new ResizeObserver(() => {

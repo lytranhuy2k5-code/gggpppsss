@@ -443,6 +443,7 @@ button { cursor: pointer; }
 .a-icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; }
 .a-icon svg { width: 18px; height: 18px; }
 .alert-item.impact .a-icon { background: var(--critical-soft); color: var(--critical); }
+.alert-item.light .a-icon { background: var(--warn-soft); color: var(--warn-text); }
 .alert-item.shake .a-icon { background: color-mix(in srgb, var(--serious) 16%, transparent); color: var(--serious); }
 .a-main { display: flex; flex-direction: column; min-width: 0; }
 .a-title { font-weight: 600; }
@@ -455,12 +456,14 @@ button { cursor: pointer; }
 .form { display: grid; gap: 14px; }
 .field { display: grid; gap: 7px; }
 .field > span:first-child { font-weight: 500; }
-.field input {
+.field input, .field select {
   padding: 8px 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
+  min-width: 0;
 }
+.field input[aria-invalid="true"] { border-color: var(--critical); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button {
   padding: 5px 11px;
@@ -479,7 +482,14 @@ button { cursor: pointer; }
 .state svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .state[data-state="ok"] svg { color: var(--good); }
 .state[data-state="wait"] svg { color: var(--warn-text); }
+.state[data-state="bad"] svg { color: var(--critical); }
 .form .btn-primary { justify-self: start; }
+.sms-box { margin-top: 24px; }
+.sms-box .card { display: grid; gap: 12px; margin: 0; }
+.sms-box .card h3 { margin: 0; }
+.sms-box .check { padding: 0; }
+.sms-box .btn { justify-self: start; }
+.sms-box .btn:disabled { opacity: .5; cursor: default; }
 .urls { display: grid; gap: 6px; margin-top: 10px; }
 .urls code { display: block; padding: 7px 9px; overflow-x: auto; white-space: nowrap; }
 #tab-settings > .check { margin-top: 12px; }
@@ -553,6 +563,7 @@ button { cursor: pointer; }
   color: #fff; font-weight: 800; font-size: 14px; line-height: 1;
 }
 .amark.impact { background: var(--critical); }
+.amark.light { background: var(--warn); color: #3d2600; }
 .amark.shake { background: var(--serious); }
 .pop { line-height: 1.5; }
 .pop b { font-weight: 600; }

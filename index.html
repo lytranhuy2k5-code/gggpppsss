@@ -89,6 +89,7 @@
             <div class="btn-row" id="posActions" hidden>
               <a id="gmapsLink" class="btn" target="_blank" rel="noopener">Mở Google Maps</a>
               <button id="copyBtn" class="btn" type="button">Sao chép toạ độ</button>
+              <button id="smsPosBtn" class="btn" type="button" hidden>Gửi qua SMS</button>
             </div>
           </div>
 
@@ -251,6 +252,45 @@
           </div>
           <button class="btn btn-primary" type="submit">Lưu cài đặt</button>
         </form>
+
+        <div id="smsBox" class="form sms-box" hidden>
+          <h2 class="sec-title">Tin nhắn SMS</h2>
+          <label class="field">
+            <span>Mật khẩu thiết bị</span>
+            <input id="smsPass" type="password" autocomplete="current-password" maxlength="40" aria-describedby="smsPassHint">
+          </label>
+          <p class="hint" id="smsPassHint">Là <code>WEB_PASSWORD</code> trong code ESP32. Cần nhập để đổi số hoặc gửi vị trí, vì trang này ai có link cũng mở được.</p>
+
+          <form id="smsForm" class="card" novalidate>
+            <h3>Cảnh báo khi va chạm</h3>
+            <label class="check"><input type="checkbox" id="smsOn"> Nhắn SMS khi có va chạm</label>
+            <label class="field">
+              <span>Số điện thoại nhận cảnh báo</span>
+              <input id="smsTo" type="tel" inputmode="tel" autocomplete="off" maxlength="20" placeholder="0912 345 678">
+            </label>
+            <label class="field">
+              <span>Nhắn khi</span>
+              <select id="smsLv">
+                <option value="1">Chỉ va chạm mạnh</option>
+                <option value="2">Cả va chạm nhẹ và mạnh</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" type="submit">Lưu cảnh báo SMS</button>
+            <p id="smsState" class="state" role="status"></p>
+            <p id="smsLast" class="state" hidden></p>
+          </form>
+
+          <form id="locForm" class="card" novalidate>
+            <h3>Gửi link vị trí</h3>
+            <label class="field">
+              <span>Số điện thoại nhận vị trí</span>
+              <input id="locTo" type="tel" inputmode="tel" autocomplete="off" maxlength="20" placeholder="0912 345 678">
+            </label>
+            <button class="btn" id="locSend" type="submit">Gửi link vị trí qua SMS</button>
+            <p id="locState" class="state" role="status"></p>
+          </form>
+          <p class="hint">SIM trong module 4G trả cước như tin nhắn thường. Số điện thoại lưu ở nhánh riêng trên Firebase, trang này chỉ thấy 3 số cuối.</p>
+        </div>
 
         <div class="card" id="infoCard" hidden>
           <h3>Thông tin thiết bị</h3>
